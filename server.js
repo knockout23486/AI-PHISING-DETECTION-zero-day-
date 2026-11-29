@@ -1082,17 +1082,26 @@ app.post('/api/ocr', upload.single('image'), async (req, res) => {
     }
 
     try {
-        console.log("🎨 Applying 'Darken & Stretch' Pipeline for faint text...");
-        // 1. Jimp intercepts the uploaded image
-        const image = await Jimp.read(inputPath);
-        
-        // 2. The Aggressive Pipeline for Faint Text
-        await image
-            .greyscale()      // 1. Strip all color
-            .scale(2)         // 2. Double the size so thin letters become thicker
-            .brightness(-0.4) // 3. Darken the WHOLE image 
-            .contrast(0.6)    // 4. Snap the dark gray to black, and the background to white
-            .writeAsync(optimizedPath);
+        let ocrImagePath = optimizedPath;
+        let ocrMimeType = "image/png";
+
+        try {
+            console.log("🎨 Applying 'Darken & Stretch' Pipeline for faint text...");
+            // 1. Jimp intercepts the uploaded image
+            const image = await Jimp.read(inputPath);
+            
+            // 2. The Aggressive Pipeline for Faint Text
+            await image
+                .greyscale()      // 1. Strip all color
+                .scale(2)         // 2. Double the size so thin letters become thicker
+                .brightness(-0.4) // 3. Darken the WHOLE image 
+                .contrast(0.6)    // 4. Snap the dark gray to black, and the background to white
+                .writeAsync(optimizedPath);
+        } catch (jimpError) {
+            console.warn("⚠️ Jimp preprocessing failed — falling back to original uploaded image:", jimpError.message);
+            ocrImagePath = inputPath;
+            ocrMimeType = detectedFormat === 'png' ? 'image/png' : 'image/jpeg';
+        }
 
         // ==========================================
         // 🟢 TIER 1: GEMINI 2.5 FLASH (Primary)
@@ -1100,7 +1109,7 @@ app.post('/api/ocr', upload.single('image'), async (req, res) => {
         try {
             console.log("🟢 TIER 1: Attempting Gemini 2.5 Flash Vision...");
             
-            const imagePart = fileToGenerativePart(optimizedPath, "image/png");
+            const imagePart = fileToGenerativePart(ocrImagePath, ocrMimeType);
             const genAI = new GoogleGenerativeAI(getActiveGeminiKey());
             const model = genAI.getGenerativeModel(
                 { model: "gemini-2.5-flash" }, 
@@ -1143,8 +1152,8 @@ app.post('/api/ocr', upload.single('image'), async (req, res) => {
             const timeoutId = setTimeout(() => controller.abort(), 45000);
             try {
                 // OpenRouter requires a base64 Data URL for images
-                const base64Image = fs.readFileSync(optimizedPath).toString("base64");
-                const dataUrl = `data:image/png;base64,${base64Image}`;
+                const base64Image = fs.readFileSync(ocrImagePath).toString("base64");
+                const dataUrl = `data:${ocrMimeType};base64,${base64Image}`;
 
 
                 const openRouterRes = await fetch("https://openrouter.ai/api/v1/chat/completions", {
@@ -1191,7 +1200,7 @@ app.post('/api/ocr', upload.single('image'), async (req, res) => {
                 // ==========================================
                 try {
                     if (!worker) throw new Error("Tesseract worker offline");
-                    const { data: { text } } = await worker.recognize(optimizedPath);
+                    const { data: { text } } = await worker.recognize(ocrImagePath);
                   const cleanedText = (text || "").trim();
 
 
